@@ -1,8 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { searchItems } from '../services/mockApi'
 import type { Item } from '../types'
-
-// Uncomment this import when you are ready to wire up the search logic:
-// import { searchItems } from '../services/mockApi'
+import { useDebounce } from './useDebounce'
 
 export interface UseSearchReturn {
   query: string
@@ -13,37 +12,74 @@ export interface UseSearchReturn {
 }
 
 export function useSearch(): UseSearchReturn {
-  const [query, setQuery] = useState('')
+  // ── Read initial query from the URL (?q=...) for URL-persistence bonus ──
+  const [query, setQueryState] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('q') ?? ''
+  })
   const [results, setResults] = useState<Item[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // ── TODO: Implement debounced async search ──────────────────────────────
-  //
-  // 1. DEBOUNCE (300 ms)
-  //    Wait 300 ms after the user stops typing before running the search.
-  //    Cancel any pending timer when a new keystroke arrives.
-  //    Return a cleanup function from useEffect to cancel on unmount.
-  //
-  // 2. ASYNC SEARCH
-  //    Call searchItems(query) after the debounce delay fires.
-  //    - Set isLoading = true before the call.
-  //    - On success: update results, set isLoading = false.
-  //    - On error:   store message in error, set isLoading = false.
-  //    - Empty query: return all items (or clear results -- your choice).
-  //
-  // 3. STALE-RESPONSE PREVENTION
-  //    Rapid typing causes overlapping in-flight requests.
-  //    An older response MUST NOT replace a newer one.
-  //    Example: user types "re" then quickly "react" -- if the "re" response
-  //    arrives after "react", it must be discarded.
-  //    Hint: a cancellation flag or an incrementing request-ID ref both work.
-  //
-  // 4. UNMOUNT CLEANUP
-  //    No pending timers or state updates should run after the hook unmounts.
-  //
-  // You will need useEffect and useRef from React.
-  // ───────────────────────────────────────────────────────────────────────
+  // ── URL persistence (bonus) ──────────────────────────────────────────────
+  // Keep ?q= in sync with the query state without triggering a page reload.
+  const setQuery = (q: string) => {
+    setQueryState(q)
+    const url = new URL(window.location.href)
+    if (q) {
+      url.searchParams.set('q', q)
+    } else {
+      url.searchParams.delete('q')
+    }
+    window.history.replaceState(null, '', url.toString())
+  }
+
+  // ── 300 ms debounce via reusable hook (bonus) ────────────────────────────
+  const debouncedQuery = useDebounce(query, 300)
+
+  // ── Incrementing request counter for stale-response prevention ───────────
+  // Each time we fire a new request we increment this ref. The async callback
+  // captures the counter value at the time it was launched. If a later request
+  // has already incremented the counter by the time the callback runs, the
+  // response is stale and is silently discarded.
+  const requestIdRef = useRef(0)
+
+  // ── Track whether the hook is still mounted ──────────────────────────────
+  // Prevents setState calls after unmount.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  // ── Main search effect ───────────────────────────────────────────────────
+  useEffect(() => {
+    // Capture the request ID for this particular invocation.
+    const thisRequestId = ++requestIdRef.current
+
+    setIsLoading(true)
+    setError(null)
+
+    searchItems(debouncedQuery)
+      .then((items) => {
+        // Discard the response if a newer request has already been issued
+        // or the component has unmounted.
+        if (!mountedRef.current || thisRequestId !== requestIdRef.current) {
+          return
+        }
+        setResults(items)
+        setIsLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current || thisRequestId !== requestIdRef.current) {
+          return
+        }
+        setError(err instanceof Error ? err.message : 'Something went wrong.')
+        setIsLoading(false)
+      })
+  }, [debouncedQuery])
 
   return { query, setQuery, results, isLoading, error }
 }
